@@ -1,11 +1,37 @@
 {
- "cache": [
-  "jianzhichun/pdfz-pdfcraft"
- ],
+ "cache": [],
  "refused": [
-  "jianzhichun/fieldz-native-private"
+  "jianzhichun/aniz-anicraft",
+  "jianzhichun/cutz-filmcraft",
+  "jianzhichun/deckz-deckcraft",
+  "jianzhichun/dsh-plugin-gridz",
+  "jianzhichun/dsh-plugin-wordz",
+  "jianzhichun/effectz-effectcraft",
+  "jianzhichun/fieldz-native-private",
+  "jianzhichun/figz-figcraft",
+  "jianzhichun/lightz-render-server",
+  "jianzhichun/photoz-photocraft",
+  "jianzhichun/vectorz-vectorcraft"
  ],
  "sealed": {
+  "jianzhichun/ang-client": {
+   "deps": [],
+   "id": "ANG_CLIENT",
+   "kind": "modules",
+   "name": "angclient"
+  },
+  "jianzhichun/cadz-render-server": {
+   "deps": [
+    {
+     "id": "craft_render_host",
+     "repo": "jianzhichun/craft-render-host"
+    }
+   ],
+   "id": "CADZ_RENDER_SERVER",
+   "kind": "rust",
+   "mac": "intel",
+   "name": "cadz"
+  },
   "jianzhichun/designz-render-server": {
    "deps": [],
    "id": "DESIGNZ_RENDER_SERVER",
@@ -18,6 +44,12 @@
    "id": "DINGZ_DINGTALKX",
    "kind": "python",
    "name": "dingz"
+  },
+  "jianzhichun/dsh-plugin-astockz": {
+   "deps": [],
+   "id": "ASTOCKZ_PLUGIN",
+   "kind": "python",
+   "name": "astockz"
   },
   "jianzhichun/earthz-rustgis": {
    "deps": [],
@@ -64,11 +96,28 @@
    "mac": "intel",
    "name": "materialz"
   },
+  "jianzhichun/paut-dsh": {
+   "deps": [],
+   "id": "PAUT_DSH",
+   "kind": "modules",
+   "name": "paut"
+  },
   "jianzhichun/pcbz-engine": {
    "deps": [],
    "id": "PCBZ_ENGINE",
    "kind": "rust",
    "name": "pcbz"
+  },
+  "jianzhichun/pdfz-pdfcraft": {
+   "deps": [
+    {
+     "id": "craft_render_host",
+     "repo": "jianzhichun/craft-render-host"
+    }
+   ],
+   "id": "PDFZ_PDFCRAFT",
+   "kind": "rust",
+   "name": "pdfz"
   },
   "jianzhichun/redbookz-catbus": {
    "members": {
@@ -97,6 +146,12 @@
    "id": "SOLIDZ_RENDER_SERVER",
    "kind": "rust",
    "name": "solidz"
+  },
+  "jianzhichun/soundz-render-server": {
+   "deps": [],
+   "id": "SOUNDZ_RENDER_SERVER",
+   "kind": "rust",
+   "name": "soundz"
   },
   "jianzhichun/texturez-render-server": {
    "deps": [
