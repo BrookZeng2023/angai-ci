@@ -1,5 +1,8 @@
 name: Public Field library dependency seed
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      mac_only: {type: boolean, default: false, description: 'Only build the Apple silicon seed'}
 permissions: {contents: read}
 jobs:
   seed:
@@ -7,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2022, macos-15]
+        runner: ${{ fromJSON(inputs.mac_only && '["macos-15"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
     runs-on: ${{ matrix.runner }}
     defaults: {run: {shell: bash}}
     steps:
@@ -45,9 +48,9 @@ jobs:
           base="$PWD/../fieldz-ci-build"
           mkdir -p "$base/cargo"
           base=$(cd "$base" && pwd -P)
-          jobs=4; target=()
+          jobs=4; target=(--frozen)
           if [[ $RUNNER_OS == Windows ]]; then
-            base=$(cygpath -m "$base"); jobs=3; target=(--target x86_64-pc-windows-msvc)
+            base=$(cygpath -m "$base"); jobs=3; target=(--frozen --target x86_64-pc-windows-msvc)
             export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
           fi
           python3 -I - <<'PY'
@@ -105,9 +108,9 @@ jobs:
           for lib in model geometry mesh io decks solver fcm fcm-step explicit fem fv lbm parallel render spacemouse update lbm-gpu fv-gpu mesh-gpu; do
             packages+=(-p "fieldcraft-$lib")
           done
-          cargo tree --frozen "${target[@]}" "${packages[@]}" -e normal,build --prefix none > "$base/graph"
+          cargo tree "${target[@]}" "${packages[@]}" -e normal,build --prefix none > "$base/graph"
           if grep -Eq '^(solidcraft-(look|engine|engine-app)|fieldcraft-engine) ' "$base/graph"; then exit 1; fi
-          cargo build --release --frozen "${target[@]}" -j "$jobs" --lib "${packages[@]}"
+          cargo build --release "${target[@]}" -j "$jobs" --lib "${packages[@]}"
           "$RUSTC_WRAPPER" --show-stats
           "$RUSTC_WRAPPER" --stop-server
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

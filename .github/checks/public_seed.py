@@ -61,11 +61,17 @@ def tool(root):
     return exe
 
 
-def unpack(archive, expected, dest):
+def unpack(archive, expected, dest, pin=None):
     if digest(archive) != expected:
         raise ValueError('seed digest')
     with zipfile.ZipFile(archive) as z:
-        if json.loads(z.read('recipe.json')) != identity():
+        expected_recipe = identity()
+        # The first Field run had identical non-Mac arguments. Only this reviewed pre-Bash-3-fix
+        # revision, on these platforms, can use its original recipe hash.
+        if (pin and pin['run'] == 52431710449 and pin['commit'] == '32334e76c118eba7cc07e8fb5aa506bdc0285390'
+                and recipe()[0] == 'public-field' and expected_recipe['runner'] in ('ubuntu-24.04', 'windows-2022')):
+            expected_recipe['recipe'] = 'ec2d13e46a79cafa2167e8eed16e77cefcf2665843647d46f4fb01c63b0c4708'
+        if json.loads(z.read('recipe.json')) != expected_recipe:
             raise ValueError('different recipe or runner image')
         if sum(m.file_size for m in z.infolist()) > min(8 << 30, shutil.disk_usage(dest).free // 2):
             raise ValueError('cache too large')
@@ -108,7 +114,7 @@ def restore(root, pin):
     archive = root / 'seed.zip'
     with archive.open('xb') as f:
         subprocess.run(['gh', 'api', f'{api}/artifacts/{artifact}/zip'], stdout=f, check=True, timeout=90)
-    unpack(archive, pin['sha256'], root)
+    unpack(archive, pin['sha256'], root, pin)
     archive.unlink()
 
 
