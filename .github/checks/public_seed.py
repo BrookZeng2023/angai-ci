@@ -3,11 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 VERSION = '0.23.0'
@@ -35,10 +37,30 @@ def recipe():
     return RECIPES[os.environ.get('SEED_PRODUCT', 'solidz')]
 
 
+# Only add a historical workflow hash after reviewing it for identical compiler inputs.
+COMPATIBLE = {'public-rust': frozenset(), 'public-field': frozenset()}
+
+
+def workflow_hash(name):
+    return digest(Path(__file__).resolve().parents[1] / 'workflows' / (name + '-seed.yml'))
+
+
+def select_pin(entries, product, runner, *, image=None):
+    name, _ = RECIPES[product]
+    pin = entries.get(name, {}).get(runner)
+    if not pin or pin.get('expires', '') <= time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()):
+        return None
+    if pin.get('recipe') not in COMPATIBLE[name] and pin.get('recipe') != workflow_hash(name):
+        return None
+    for key in ('image', 'version', 'arch'):
+        if not pin.get(key) or (image is not None and pin[key] != image.get(key)):
+            return None
+    return pin
+
+
 def identity():
     # The recipe changes with its workflow, not the consuming repository's revision.
-    workflow = Path(__file__).resolve().parents[1] / 'workflows' / (recipe()[0] + '-seed.yml')
-    return dict(source=recipe()[1], recipe=digest(workflow), tool=VERSION, image=os.environ['ImageOS'],
+    return dict(source=recipe()[1], recipe=workflow_hash(recipe()[0]), tool=VERSION, image=os.environ['ImageOS'],
                 version=os.environ['ImageVersion'], arch=os.environ['RUNNER_ARCH'], runner=os.environ['SEED_RUNNER'])
 
 
@@ -66,11 +88,9 @@ def unpack(archive, expected, dest, pin=None):
         raise ValueError('seed digest')
     with zipfile.ZipFile(archive) as z:
         expected_recipe = identity()
-        # The first Field run had identical non-Mac arguments. Only this reviewed pre-Bash-3-fix
-        # revision, on these platforms, can use its original recipe hash.
-        if (pin and pin['run'] == 52431710449 and pin['commit'] == '32334e76c118eba7cc07e8fb5aa506bdc0285390'
-                and recipe()[0] == 'public-field' and expected_recipe['runner'] in ('ubuntu-24.04', 'windows-2022')):
-            expected_recipe['recipe'] = 'ec2d13e46a79cafa2167e8eed16e77cefcf2665843647d46f4fb01c63b0c4708'
+        # Pins bind the reviewed producer's workflow bytes, even after a later producer update.
+        if pin:
+            expected_recipe['recipe'] = pin['recipe']
         if json.loads(z.read('recipe.json')) != expected_recipe:
             raise ValueError('different recipe or runner image')
         if sum(m.file_size for m in z.infolist()) > min(8 << 30, shutil.disk_usage(dest).free // 2):
@@ -118,30 +138,101 @@ def restore(root, pin):
     archive.unlink()
 
 
+def finish():
+    live = Path(os.environ['SCCACHE_DIR'])
+    for command in ('--show-stats', '--stop-server'):
+        try:
+            subprocess.run([os.environ['RUSTC_WRAPPER'], command], check=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            print(f'sccache {command} unavailable; checking disk entries instead')
+    # Publish only completed local object ZIPs in sccache's two-level hex buckets.
+    # Exclude scratch files, preprocessor metadata, links and partial writes.
+    if live.is_symlink() or not live.is_dir():
+        raise ValueError('missing local cache')
+    bundle = live.parent / 'bundle'
+    bundle.mkdir()
+    count = size = 0
+    for path in live.glob('*/*/*'):
+        key = path.name
+        if not re.fullmatch('[0-9a-f]{16,128}', key) or path.relative_to(live).parts != (key[0], key[1], key):
+            continue
+        if path.resolve() != live.resolve() / key[0] / key[1] / key or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError('unsafe cache object')
+        dest = bundle / 'cache' / key[0] / key[1] / key
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(dest)
+        with zipfile.ZipFile(dest) as obj:
+            if not any(info.file_size for info in obj.infolist()) or obj.testzip() is not None:
+                raise ValueError('invalid cache object')
+        count += 1
+        size += dest.stat().st_size
+    if not count or size > 8 << 30:
+        raise ValueError('empty or oversized cache')
+    (bundle / 'recipe.json').write_text(json.dumps(identity()))
+    print(f'Public cache: {count} objects, {size} bytes')
+
+
+def metrics(dest):
+    status = os.environ.get('SEED_STATUS')
+    if status not in ('active', 'start_failed', 'no_pin'):
+        status = 'restore_failed'
+    elapsed = os.environ.get('SEED_RESTORE_MS', '')
+    report = dict(status=status, restoreMs=int(elapsed) if elapsed.isdecimal() else None,
+                  hits=None, misses=None, readHitMs=None)
+    if status == 'active':
+        try:
+            raw = subprocess.check_output([os.environ['SEED_WRAPPER'], '--show-stats', '--stats-format=json'],
+                                          stderr=subprocess.DEVNULL, timeout=8)
+            data = json.loads(raw)
+            if not data.get('effective_cache_mode'):
+                raise ValueError('no responding cache server')
+            stats = data['stats']
+            hits, misses = (sum(stats[k]['counts'].values()) for k in ('cache_hits', 'cache_misses'))
+            duration = stats['cache_read_hit_duration']
+            report.update(hits=hits, misses=misses, readHitMs=duration['secs']*1000 + duration['nanos']//1000000)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+            report['status'] = 'stats_unavailable'
+    with dest.open('x', encoding='utf-8') as f:
+        json.dump(report, f)
+
+
 def main():
+    if sys.argv[1] == 'metrics':
+        return metrics(Path(sys.argv[2]))
+    if sys.argv[1] == 'finish':
+        return finish()
     producing = sys.argv[1] == 'produce'
     if not producing:
         if sys.argv[1] != 'restore':
             raise ValueError('expected restore or produce')
         pins = json.loads(Path(__file__).with_name('public-seeds.json').read_text())
-        pin = pins.get(os.environ['GITHUB_REPOSITORY'], {}).get(recipe()[0], {}).get(os.environ['SEED_RUNNER'])
+        pin = select_pin(pins.get(os.environ['GITHUB_REPOSITORY'], {}), os.environ.get('SEED_PRODUCT', 'solidz'),
+                         os.environ['SEED_RUNNER'], image=identity())
         if not pin:
-            return
+            return 'no_pin'
     root = Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP'], prefix='public-seed-'))
     if producing:
-        (root / 'bundle' / 'cache').mkdir(parents=True)
-        (root / 'bundle' / 'recipe.json').write_text(json.dumps(identity()))
+        (root / 'cache').mkdir()
     else:
         restore(root, pin)
     os.environ.pop('GH_TOKEN', None)
     exe = tool(root)
-    dest = (root / 'bundle' if producing else root) / 'cache'
+    dest = root / 'cache'
     # Export only after the whole restore has succeeded. Never start a server with a GitHub token.
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
         if producing:
-            print(f'bundle={dest.parent.as_posix()}', file=out)
+            print(f'bundle={root.as_posix()}/bundle', file=out)
         print(f'wrapper={exe.as_posix()}\ncache={dest.as_posix()}', file=out)
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1] == 'restore':
+        started = time.monotonic()
+        state = 'restore_failed'
+        try:
+            state = main() or 'restored'
+        finally:
+            with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+                print(f'status={state}\nrestore_ms={int((time.monotonic()-started)*1000)}', file=out)
+    else:
+        main()
