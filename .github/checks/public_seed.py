@@ -12,6 +12,10 @@ import zipfile
 
 VERSION = '0.23.0'
 SOURCE = '3aa20ac35a1bfc89460ce4aa8a596d3f2159d798'
+RECIPES = {
+    'solidz': ('public-rust', SOURCE),
+    'fieldz': ('public-field', '816c23823f9033b697a283b21a0535a923a6a58e'),
+}
 TOOLS = {
     ('Linux', 'X64'): ('x86_64-unknown-linux-musl', '14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb'),
     ('macOS', 'ARM64'): ('aarch64-apple-darwin', '7fb58b9f629842d2922912ba81ef27b06c41f32e2b5b44db389b4a98da55753b'),
@@ -27,10 +31,14 @@ def digest(path):
         return h.hexdigest()
 
 
+def recipe():
+    return RECIPES[os.environ.get('SEED_PRODUCT', 'solidz')]
+
+
 def identity():
     # The recipe changes with its workflow, not the consuming repository's revision.
-    workflow = Path(__file__).resolve().parents[1] / 'workflows' / 'public-rust-seed.yml'
-    return dict(source=SOURCE, recipe=digest(workflow), tool=VERSION, image=os.environ['ImageOS'],
+    workflow = Path(__file__).resolve().parents[1] / 'workflows' / (recipe()[0] + '-seed.yml')
+    return dict(source=recipe()[1], recipe=digest(workflow), tool=VERSION, image=os.environ['ImageOS'],
                 version=os.environ['ImageVersion'], arch=os.environ['RUNNER_ARCH'], runner=os.environ['SEED_RUNNER'])
 
 
@@ -83,12 +91,19 @@ def restore(root, pin):
     artifact = int(pin['artifact'])
     api = f'repos/{repo}/actions'
     run = json.loads(subprocess.check_output(['gh', 'api', f"{api}/runs/{int(pin['run'])}"], timeout=12))
-    if (run['event'], run['head_branch'], run['path'], run['conclusion'], run['head_sha'], run['head_repository']['full_name']) != (
-            'workflow_dispatch', 'main', '.github/workflows/public-rust-seed.yml', 'success', pin['commit'], repo):
+    if (run['event'], run['head_branch'], run['path'], run['head_sha'], run['head_repository']['full_name']) != (
+            'workflow_dispatch', 'main', f'.github/workflows/{recipe()[0]}-seed.yml', pin['commit'], repo):
         raise ValueError('untrusted seed run')
+    # Matrix siblings can still be queued, failed or retried. Only the pinned job can produce this runner's seed.
+    runner = os.environ['SEED_RUNNER']
+    job = json.loads(subprocess.check_output(['gh', 'api', f"{api}/jobs/{int(pin['job'])}"], timeout=12))
+    if (job['id'], job['run_id'], job['head_sha'], job['name'], job['labels'], job['status'], job['conclusion']) != (
+            int(pin['job']), int(pin['run']), pin['commit'], f'seed ({runner})', [runner], 'completed', 'success'):
+        raise ValueError('untrusted seed job')
     meta = json.loads(subprocess.check_output(['gh', 'api', f'{api}/artifacts/{artifact}'], timeout=12))
-    if (meta['workflow_run']['id'] != int(pin['run']) or meta['digest'] != 'sha256:' + pin['sha256'] or meta['expired']
-            or meta['name'] != 'public-rust-' + os.environ['SEED_RUNNER']):
+    if (meta['id'] != artifact or not job['started_at'] <= meta['created_at'] <= job['completed_at']
+            or meta['workflow_run']['id'] != int(pin['run']) or meta['digest'] != 'sha256:' + pin['sha256'] or meta['expired']
+            or meta['name'] != recipe()[0] + '-' + os.environ['SEED_RUNNER']):
         raise ValueError('untrusted seed artifact')
     archive = root / 'seed.zip'
     with archive.open('xb') as f:
@@ -103,7 +118,7 @@ def main():
         if sys.argv[1] != 'restore':
             raise ValueError('expected restore or produce')
         pins = json.loads(Path(__file__).with_name('public-seeds.json').read_text())
-        pin = pins.get(os.environ['GITHUB_REPOSITORY'], {}).get(os.environ['SEED_RUNNER'])
+        pin = pins.get(os.environ['GITHUB_REPOSITORY'], {}).get(recipe()[0], {}).get(os.environ['SEED_RUNNER'])
         if not pin:
             return
     root = Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP'], prefix='public-seed-'))
